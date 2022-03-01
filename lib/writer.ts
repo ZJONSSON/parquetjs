@@ -99,7 +99,6 @@ class ParquetWriter {
    * Append a single row to the parquet file. Rows are buffered in memory until
    * rowGroupSize rows are in the buffer or close() is called
    */
-  async appendRow(row: Record<string, unknown>) {
     if (this.closed) {
       throw 'writer was closed';
     }
@@ -220,7 +219,6 @@ class ParquetEnvelopeWriter {
     this.pageIndex = opts?.pageIndex || false;
     this.bloomFilters = {};
 
-    // Enddy - What is a bloomfilter??
     (opts?.bloomFilters || []).forEach(bloomOption => {
       this.bloomFilters[bloomOption.column] = bloomFilterWriter.createSBBF(bloomOption)
     });

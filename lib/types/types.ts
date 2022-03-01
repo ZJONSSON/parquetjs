@@ -247,6 +247,12 @@ export class NewPageHeader extends parquet_thrift.PageHeader {
   }
 
   
+  
+export type streamOptions = {
+    rowGroupSize?: number;
+    
+    flags?: string;
+    encoding?: BufferEncoding;
 export type WriterOptions = {
     pageIndex?: boolean;
     pageSize?: number;
