@@ -1,7 +1,7 @@
 // Lifted from https://github.com/kbajalc/parquets
 
 import parquet_thrift from "../../gen-nodejs/parquet_types";
-import { Statistics, OffsetIndex, ColumnIndex, PageType, DataPageHeader, DataPageHeaderV2, DictionaryPageHeader, IndexPageHeader, Type, SchemaElement } from "../../gen-nodejs/parquet_types";
+import { Statistics, OffsetIndex, ColumnIndex, PageType, DataPageHeader, DataPageHeaderV2, DictionaryPageHeader, IndexPageHeader, Type } from "../../gen-nodejs/parquet_types";
 import SplitBlockBloomFilter from "lib/bloom/sbbf";
 import { createSBBFParams } from "lib/bloomFilterIO/bloomFilterWriter";
 
@@ -247,10 +247,13 @@ export class NewPageHeader extends parquet_thrift.PageHeader {
   }
 
   
-  
-export type streamOptions = {
+export type WriterOptions = {
+    pageIndex?: boolean;
+    pageSize?: number;
+    useDataPageV2?: boolean;
+    bloomFilters?: createSBBFParams[];
+    baseOffset?: number;
     rowGroupSize?: number;
-    
     flags?: string;
     encoding?: BufferEncoding;
 export type WriterOptions = {

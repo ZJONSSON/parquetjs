@@ -6,13 +6,15 @@ import * as parquet_codec from './codec'
 import * as parquet_compression from './compression'
 import * as parquet_types from './types'
 import * as bloomFilterWriter from "./bloomFilterIO/bloomFilterWriter"
+import { WriterOptions, RowGroup, NewFileMetaData, NewRowGroup, ParquetCodec, ParquetField } from './types/types'
 import { BloomFilterStreamOption, Offset, StreamOptions, filterCollection } from './types/types'
-
-import Long from 'long'
+import { Options } from './codec/types'
 import { ParquetSchema } from './schema'
 import { WriteStream } from 'fs'
-import { Int64 } from 'thrift'
+import Int64 from 'node-int64'
+import SplitBlockBloomFilter from './bloom/sbbf'
 import { Encoding } from 'gen-nodejs/parquet_types'
+import Long from 'long'
 
 /**
  * Parquet File Magic String
@@ -106,16 +108,16 @@ class ParquetWriter {
     parquet_shredder.shredRecord(this.schema, row, this.rowBuffer);
 
     const options = {
-      useDataPageV2: this.envelopeWriter?.useDataPageV2,
-      bloomFilters: this.envelopeWriter?.bloomFilters
+      useDataPageV2: this.envelopeWriter!.useDataPageV2,
+      bloomFilters: this.envelopeWriter!.bloomFilters
     };
-    if (this.rowBuffer.pageRowCount >= this.envelopeWriter.pageSize) {
+    if (this.rowBuffer.pageRowCount! >= this.envelopeWriter!.pageSize) {
       await encodePages(this.schema, this.rowBuffer, options);
     }
 
-    if (this.rowBuffer.rowCount >= this.rowGroupSize) {
+    if (this.rowBuffer.rowCount! >= this.rowGroupSize) {
       await encodePages(this.schema, this.rowBuffer, options);
-      await this.envelopeWriter?.writeRowGroup(this.rowBuffer);
+      await this.envelopeWriter!.writeRowGroup(this.rowBuffer);
       this.rowBuffer = {};
     }
   }
@@ -126,24 +128,24 @@ class ParquetWriter {
    * method twice on the same object or add any rows after the close() method has
    * been called
    */
-  async close(callback) {
+  async close(callback: Function) {
     if (this.closed) {
       throw 'writer was closed';
     }
 
     this.closed = true;
 
-    if (this.rowBuffer.rowCount > 0 || this.rowBuffer.rowCount >= this.rowGroupSize) {
-      await encodePages(this.schema, this.rowBuffer, { useDataPageV2: this.envelopeWriter?.useDataPageV2, bloomFilters: this.envelopeWriter.bloomFilters});
+    if (this.rowBuffer.rowCount! > 0 || this.rowBuffer.rowCount! >= this.rowGroupSize) {
+      await encodePages(this.schema, this.rowBuffer, { useDataPageV2: this.envelopeWriter!.useDataPageV2, bloomFilters: this.envelopeWriter!.bloomFilters});
 
-      await this.envelopeWriter?.writeRowGroup(this.rowBuffer);
+      await this.envelopeWriter!.writeRowGroup(this.rowBuffer);
       this.rowBuffer = {};
     }
 
-    await this.envelopeWriter?.writeBloomFilters(this.rowBuffer);
-    await this.envelopeWriter?.writeIndex(this.rowBuffer);
-    await this.envelopeWriter?.writeFooter(this.userMetadata);
-    await this.envelopeWriter?.close();
+    await this.envelopeWriter!.writeBloomFilters();
+    await this.envelopeWriter!.writeIndex();
+    await this.envelopeWriter!.writeFooter(this.userMetadata);
+    await this.envelopeWriter!.close();
     this.envelopeWriter = null;
 
     if (callback) {
@@ -175,7 +177,7 @@ class ParquetWriter {
    * number of column values that are written to disk as a consecutive array
    */
   setPageSize(cnt: number) {
-    this.writer.setPageSize(cnt);
+    this.envelopeWriter!.setPageSize(cnt);
   }
 
 }
@@ -188,8 +190,6 @@ class ParquetWriter {
  */
 class ParquetEnvelopeWriter {
   schema: ParquetSchema
-  write: any
-  close: any
   offset: Offset
   rowCount: Int64
   rowGroups: never[]
@@ -198,6 +198,9 @@ class ParquetEnvelopeWriter {
   pageIndex: boolean
   bloomFilters: filterCollection
 
+
+  write: Function;
+  close: Function;
   /**
    * Create a new parquet envelope writer that writes to the specified stream
    */
@@ -240,7 +243,7 @@ class ParquetEnvelopeWriter {
    * Encode a parquet row group. The records object should be created using the
    * shredRecord method
    */
-  async writeRowGroup(records) {
+  async writeRowGroup(records: parquet_shredder.RecordBuffer) {
     let rgroup = await encodeRowGroup(
         this.schema,
         records,
@@ -251,12 +254,12 @@ class ParquetEnvelopeWriter {
           pageIndex: this.pageIndex
         });
 
-    this.rowCount += records.rowCount;
+    this.rowCount += records.rowCount!;
     this.rowGroups.push(rgroup.metadata);
     return this.writeSection(rgroup.body);
   }
 
-  writeBloomFilters(_rowGroups: never[]) {
+  writeBloomFilters(_rowGroups?: RowGroup[]) {
     let rowGroups = _rowGroups || this.rowGroups;
     rowGroups.forEach(group => {
       group.columns.forEach(column => {
@@ -276,7 +279,7 @@ class ParquetEnvelopeWriter {
   /**
    * Write the columnIndices and offsetIndices
    */
-  writeIndex(_rowGroups: never[]) {
+  writeIndex(_rowGroups?: RowGroup[]) {
     let rowGroups = _rowGroups || this.rowGroups;
     this.schema.fieldList.forEach( (c,i) => {
       rowGroups.forEach(group => {
@@ -322,7 +325,7 @@ class ParquetEnvelopeWriter {
    * Set the parquet data page size. The data page size controls the maximum
    * number of column values that are written to disk as a consecutive array
    */
-  setPageSize(cnt) {
+  setPageSize(cnt: number) {
     this.pageSize = cnt;
   }
 
@@ -333,11 +336,13 @@ class ParquetEnvelopeWriter {
  */
 class ParquetTransformer extends stream.Transform {
 
-  constructor(schema, opts = {}) {
+  writer: ParquetWriter;
+
+  constructor(schema: ParquetSchema, opts = {}) {
     super({ objectMode: true });
 
     let writeProxy = (function(t) {
-      return function(b) {
+      return function(b: unknown) {
         t.push(b);
       }
     })(this);
@@ -348,7 +353,7 @@ class ParquetTransformer extends stream.Transform {
         opts);
   }
 
-  _transform(row, encoding, callback) {
+  _transform(row: Record<string, unknown>, _encoding: string, callback: Function) {
     if (row) {
       this.writer.appendRow(row).then(
         data => callback(null, data),
@@ -363,7 +368,7 @@ class ParquetTransformer extends stream.Transform {
     }
   }
 
-  _flush(callback) {
+  _flush(callback: (foo: any, bar?: any) => any) {
     this.writer.close(callback)
       .then(d => callback(null, d), callback);
   }
@@ -373,7 +378,7 @@ class ParquetTransformer extends stream.Transform {
 /**
  * Encode a consecutive array of data using one of the parquet encodings
  */
-function encodeValues(type, encoding, values, opts) {
+function encodeValues(type: string, encoding: ParquetCodec, values: number[], opts: any) {
   if (!(encoding in parquet_codec)) {
     throw 'invalid encoding: ' + encoding;
   }
@@ -381,7 +386,7 @@ function encodeValues(type, encoding, values, opts) {
   return parquet_codec[encoding].encodeValues(type, values, opts);
 }
 
-function encodeStatisticsValue(value, column) {
+function encodeStatisticsValue(value: any, column: ParquetField | Options) {
   if (value === undefined) {
     return Buffer.alloc(0);
   }
@@ -389,12 +394,12 @@ function encodeStatisticsValue(value, column) {
     value = parquet_types.toPrimitive(column.originalType,value);
   }
   if (column.primitiveType !== 'BYTE_ARRAY') {
-    value = encodeValues(column.primitiveType,'PLAIN',[value],column);
+    value = encodeValues(column.primitiveType!,'PLAIN',[value],column);
   }
   return value;
 }
 
-function encodeStatistics(statistics,column) {
+function encodeStatistics(statistics: parquet_thrift.Statistics,column: ParquetField | Options) {
   statistics = Object.assign({},statistics);
   statistics.min_value = statistics.min_value === undefined ? null : encodeStatisticsValue(statistics.min_value, column);
   statistics.max_value = statistics.max_value === undefined ? null : encodeStatisticsValue(statistics.max_value, column);
@@ -405,7 +410,7 @@ function encodeStatistics(statistics,column) {
   return new parquet_thrift.Statistics(statistics);
 }
 
-async function encodePages(schema, rowBuffer, opts) {
+async function encodePages(schema: ParquetSchema, rowBuffer: parquet_shredder.RecordBuffer, opts: writerOptions) {
   if (!rowBuffer.pageRowCount) {
     return;
   }
@@ -416,21 +421,21 @@ async function encodePages(schema, rowBuffer, opts) {
     }
 
     let page;
-    const values = rowBuffer.columnData[field.path];
+    const values = rowBuffer.columnData![field.path.join(',')];
 
     if (opts.bloomFilters && (field.name in opts.bloomFilters)) {
       const splitBlockBloomFilter = opts.bloomFilters[field.name];
-      values.values.forEach(v => splitBlockBloomFilter.insert(v));
+      values.values!.forEach(v => splitBlockBloomFilter.insert(v));
     }
 
-    let statistics;
+    let statistics: parquet_thrift.Statistics = {};
     if (field.statistics !== false) {
       statistics = {};
-      [...values.distinct_values].forEach( (v,i) => {
-        if (i === 0 || v > statistics.max_value) {
+      [...values.distinct_values!].forEach( (v,i) => {
+        if (i === 0 || v > statistics.max_value!) {
           statistics.max_value = v;
         }
-        if (i === 0 || v < statistics.min_value) {
+        if (i === 0 || v < statistics.min_value!) {
           statistics.min_value = v;
         }
       });
@@ -442,29 +447,29 @@ async function encodePages(schema, rowBuffer, opts) {
     if (opts.useDataPageV2) {
       page = await encodeDataPageV2(
         field,
-        values.count,
-        values.values,
-        values.rlevels,
-        values.dlevels,
-        statistics);
+        values.count!,
+        values.values!,
+        values.rlevels!,
+        values.dlevels!,
+        statistics!);
     } else {
       page = await encodeDataPage(
         field,
         values.values,
         values.rlevels,
         values.dlevels,
-        statistics);
+        statistics!);
     }
 
-    let pages = rowBuffer.pages[field.path];
+    let pages = rowBuffer.pages![field.path.join(',')];
     let lastPage = pages[pages.length-1];
-    let first_row_index = lastPage ? lastPage.first_row_index + lastPage.count : 0;
+    let first_row_index = lastPage ? lastPage.first_row_index + lastPage.count! : 0;
     pages.push({
       page,
       statistics,
       first_row_index,
-      distinct_values: values.distinct_values,
-      num_values: values.dlevels.length
+      distinct_values: values.distinct_values!,
+      num_values: values.dlevels!.length
     });
 
 
@@ -481,11 +486,11 @@ async function encodePages(schema, rowBuffer, opts) {
 /**
  * Encode a parquet data page
  */
-async function encodeDataPage(column, values, rlevels, dlevels, statistics) {
+async function encodeDataPage(column: ParquetField, values: number[], rlevels: number[], dlevels: number[], statistics: parquet_thrift.Statistics) {
   /* encode values */
   let valuesBuf = encodeValues(
-      column.primitiveType,
-      column.encoding,
+      column.primitiveType!,
+      column.encoding!,
       values, {
         typeLength: column.typeLength,
         bitWidth: column.typeLength
@@ -513,7 +518,7 @@ async function encodeDataPage(column, values, rlevels, dlevels, statistics) {
   /* build page header */
   let pageBody = Buffer.concat([rLevelsBuf, dLevelsBuf, valuesBuf]);
   pageBody = await parquet_compression.deflate(
-      column.compression,
+      column.compression!,
       pageBody);
 
   let pageHeader = new parquet_thrift.PageHeader();
@@ -526,7 +531,7 @@ async function encodeDataPage(column, values, rlevels, dlevels, statistics) {
     pageHeader.data_page_header.statistics = encodeStatistics(statistics, column);
   }
 
-  pageHeader.data_page_header.encoding = parquet_thrift.Encoding[column.encoding];
+  pageHeader.data_page_header.encoding = parquet_thrift.Encoding[column.encoding!];
   pageHeader.data_page_header.definition_level_encoding =
       parquet_thrift.Encoding[PARQUET_RDLVL_ENCODING];
   pageHeader.data_page_header.repetition_level_encoding =
@@ -539,18 +544,18 @@ async function encodeDataPage(column, values, rlevels, dlevels, statistics) {
 /**
  * Encode a parquet data page (v2)
  */
-async function encodeDataPageV2(column, rowCount, values, rlevels, dlevels, statistics) {
+async function encodeDataPageV2(column: ParquetField, rowCount: number, values: number[], rlevels: number[], dlevels: number[], statistics: parquet_thrift.Statistics) {
   /* encode values */
   let valuesBuf = encodeValues(
-      column.primitiveType,
-      column.encoding,
+      column.primitiveType!,
+      column.encoding!,
       values, {
         typeLength: column.typeLength,
         bitWidth: column.typeLength
       });
 
   let valuesBufCompressed = await parquet_compression.deflate(
-      column.compression,
+      column.compression!,
       valuesBuf);
 
   /* encode repetition and definition levels */
@@ -594,7 +599,7 @@ async function encodeDataPageV2(column, rowCount, values, rlevels, dlevels, stat
   pageHeader.compressed_page_size =
       rLevelsBuf.length + dLevelsBuf.length + valuesBufCompressed.length;
 
-  pageHeader.data_page_header_v2.encoding = parquet_thrift.Encoding[column.encoding];
+  pageHeader.data_page_header_v2.encoding = parquet_thrift.Encoding[column.encoding!];
   pageHeader.data_page_header_v2.definition_levels_byte_length = dLevelsBuf.length;
   pageHeader.data_page_header_v2.repetition_levels_byte_length = rLevelsBuf.length;
 
@@ -640,24 +645,24 @@ async function encodeColumnChunk(pages, opts) {
   offsetIndex.page_locations = [];
 
   /* prepare statistics */
-  let statistics = {};
+  let statistics: parquet_thrift.Statistics = {};
   let distinct_values = new Set();
-  statistics.null_count = 0;
-  statistics.distinct_count = 0;
+  statistics.null_count = new Int64(0);
+  statistics.distinct_count = new Int64(0);
 
   /* loop through pages and update indices and statistics */
   for (let i = 0; i < pages.length; i++) {
     let page = pages[i];
 
     if (opts.column.statistics !== false) {
-      if (page.statistics.max_value > statistics.max_value || i == 0) {
+      if (page.statistics.max_value > statistics.max_value! || i == 0) {
         statistics.max_value = page.statistics.max_value;
       }
-      if (page.statistics.min_value < statistics.min_value || i == 0) {
+      if (page.statistics.min_value < statistics.min_value! || i == 0) {
         statistics.min_value = page.statistics.min_value;
       }
       statistics.null_count += page.statistics.null_count;
-      page.distinct_values.forEach(value => distinct_values.add(value));
+      page.distinct_values.forEach((value: unknown) => distinct_values.add(value));
 
       columnIndex.max_values.push( encodeStatisticsValue(page.statistics.max_value, opts.column) );
       columnIndex.min_values.push( encodeStatisticsValue(page.statistics.min_value, opts.column) );
@@ -705,11 +710,11 @@ async function encodeColumnChunk(pages, opts) {
 /**
  * Encode a list of column values into a parquet row group
  */
-async function encodeRowGroup(schema: ParquetSchema, data, opts) {
-  let metadata = new parquet_thrift.RowGroup();
-  metadata.num_rows = data.rowCount;
+async function encodeRowGroup(schema: ParquetSchema, data: parquet_shredder.RecordBuffer, opts: WriterOptions) {
+  let metadata = new NewRowGroup();
+  metadata.num_rows = data.rowCount!;
   metadata.columns = [];
-  metadata.total_byte_size.setValue(0);
+  metadata.total_byte_size = new Int64(0);
 
   let body = Buffer.alloc(0);
   for (let field of schema.fieldList) {
@@ -718,10 +723,10 @@ async function encodeRowGroup(schema: ParquetSchema, data, opts) {
     }
 
     let cchunkData = await encodeColumnChunk(
-      data.pages[field.path],
+      data.pages![field.path.join(',')],
       {
         column: field,
-        baseOffset: opts.baseOffset + body.length,
+        baseOffset: opts.baseOffset! + body.length,
         pageSize: opts.pageSize,
         encoding: field.encoding,
         rowCount: data.rowCount,
@@ -733,7 +738,8 @@ async function encodeRowGroup(schema: ParquetSchema, data, opts) {
     cchunk.file_offset = cchunkData.metadataOffset;
     cchunk.meta_data = cchunkData.metadata;
     metadata.columns.push(cchunk);
-    metadata.total_byte_size.setValue(metadata.total_byte_size.toNumber() + cchunkData.body.length);
+    metadata.total_byte_size = new Int64(metadata.total_byte_size.valueOf() + (cchunkData.body.length));
+
     body = Buffer.concat([body, cchunkData.body]);
   }
 
@@ -743,8 +749,8 @@ async function encodeRowGroup(schema: ParquetSchema, data, opts) {
 /**
  * Encode a parquet file metadata footer
  */
-function encodeFooter(schema: ParquetSchema, rowCount: Int64, rowGroups: RowGroup[], userMetadata: KeyValue[]) {
-  let metadata = new parquet_thrift.FileMetaData()
+function encodeFooter(schema: ParquetSchema, rowCount: Int64, rowGroups: RowGroup[], userMetadata: string[]) {
+  let metadata = new NewFileMetaData()
   metadata.version = PARQUET_VERSION;
   metadata.created_by = 'parquet.js';
   metadata.num_rows = rowCount;
@@ -776,7 +782,7 @@ function encodeFooter(schema: ParquetSchema, rowCount: Int64, rowGroups: RowGrou
     if (field.isNested) {
       schemaElem.num_children = field.fieldCount;
     } else {
-      schemaElem.type = parquet_thrift.Type[field.primitiveType];
+      schemaElem.type = parquet_thrift.Type[field.primitiveType!];
     }
 
     if (field.originalType) {

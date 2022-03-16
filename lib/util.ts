@@ -13,6 +13,7 @@ import { streamOptions } from "./types/types";
 
 type Enums = typeof parquet_thrift.Encoding | typeof parquet_thrift.FieldRepetitionType | typeof parquet_thrift.Type | typeof parquet_thrift.CompressionCodec | typeof parquet_thrift.PageType | typeof parquet_thrift.ConvertedType;
  
+type ThriftObject = NewFileMetaData | parquet_thrift.PageHeader | parquet_thrift.ColumnMetaData | parquet_thrift.BloomFilterHeader | parquet_thrift.OffsetIndex | parquet_thrift.ColumnIndex | NewFileMetaData;
 
 // May not be needed anymore, Issue at https://github.com/LibertyDSNP/parquetjs/issues/41
 class fixedTFramedTransport extends thrift.TFramedTransport {
@@ -212,7 +213,7 @@ export const osend = function(os: WriteStream) {
   });
 }
 
-export const osopen = function(path: string | Buffer | URL, opts?: string | streamOptions): Promise<WriteStream> {
+export const osopen = function(path: string | Buffer | URL, opts?: string | WriterOptions): Promise<WriteStream> {
   return new Promise((resolve, reject) => {
     let outputStream = fs.createWriteStream(path, opts);
 
