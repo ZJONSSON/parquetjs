@@ -1,14 +1,18 @@
-'use strict';
-const stream = require('stream');
-const parquet_thrift = require('../gen-nodejs/parquet_types')
-const parquet_shredder = require('./shred')
-const parquet_util = require('./util')
-const parquet_codec = require('./codec')
-const parquet_compression = require('./compression')
-const parquet_types = require('./types');
-const bloomFilterWriter = require("./bloomFilterIO/bloomFilterWriter")
+import stream from 'stream'
+import parquet_thrift, { KeyValue, RowGroup } from '../gen-nodejs/parquet_types'
+import * as parquet_shredder from './shred'
+import * as parquet_util from './util'
+import * as parquet_codec from './codec'
+import * as parquet_compression from './compression'
+import * as parquet_types from './types'
+import * as bloomFilterWriter from "./bloomFilterIO/bloomFilterWriter"
+import { BloomFilterStreamOption, Offset, StreamOptions, Taco } from './types/types'
 
-const Long = require('long');
+import Long from 'long'
+import { ParquetSchema } from './schema'
+import { WriteStream } from 'fs'
+import { Int64 } from 'thrift'
+import { Encoding } from 'gen-nodejs/parquet_types'
 
 /**
  * Parquet File Magic String
@@ -39,11 +43,18 @@ const PARQUET_RDLVL_ENCODING = 'RLE';
  */
 class ParquetWriter {
 
+  schema: ParquetSchema;
+  envelopeWriter: ParquetEnvelopeWriter;
+  rowBuffer: RecordBuffer;
+  rowGroupSize: number;
+  closed: boolean;
+  userMetadata: KeyValue[];
+
   /**
    * Convenience method to create a new buffered parquet writer that writes to
    * the specified file
    */
-  static async openFile(schema, path, opts) {
+  static async openFile(schema: ParquetSchema, path: string | Buffer | URL, opts?: StreamOptions) {
     let outputStream = await parquet_util.osopen(path, opts);
     return ParquetWriter.openStream(schema, outputStream, opts);
   }
@@ -52,7 +63,7 @@ class ParquetWriter {
    * Convenience method to create a new buffered parquet writer that writes to
    * the specified stream
    */
-  static async openStream(schema, outputStream, opts) {
+  static async openStream(schema: ParquetSchema, outputStream: WriteStream, opts?: StreamOptions) {
     if (!opts) {
       opts = {};
     }
@@ -68,13 +79,13 @@ class ParquetWriter {
   /**
    * Create a new buffered parquet writer for a given envelope writer
    */
-  constructor(schema, envelopeWriter, opts) {
+  constructor(schema: ParquetSchema, envelopeWriter: ParquetEnvelopeWriter, opts: StreamOptions) {
     this.schema = schema;
     this.envelopeWriter = envelopeWriter;
     this.rowBuffer = {};
     this.rowGroupSize = opts.rowGroupSize || PARQUET_DEFAULT_ROW_GROUP_SIZE;
     this.closed = false;
-    this.userMetadata = {};
+    this.userMetadata = [];
 
     try {
       envelopeWriter.writeHeader();
@@ -88,7 +99,7 @@ class ParquetWriter {
    * Append a single row to the parquet file. Rows are buffered in memory until
    * rowGroupSize rows are in the buffer or close() is called
    */
-  async appendRow(row) {
+  async appendRow(row: Record<string, unknown>) {
     if (this.closed) {
       throw 'writer was closed';
     }
@@ -142,10 +153,12 @@ class ParquetWriter {
   }
 
   /**
-   * Add key<>value metadata to the file
+   * Add extra key<>value metadata to the file
    */
-  setMetadata(key, value) {
-    this.userMetadata[key.toString()] = value.toString();
+  setMetadata(key: string, value: string) {
+    let kv: KeyValue = {key: key, value: value};
+    this.userMetadata.push(kv);
+    // this.userMetadata[key] = value;
   }
 
   /**
@@ -154,7 +167,7 @@ class ParquetWriter {
    * of rows that are co-located on disk. A higher value is generally better for
    * read-time I/O performance at the tradeoff of write-time memory usage.
    */
-  setRowGroupSize(cnt) {
+  setRowGroupSize(cnt: number) {
     this.rowGroupSize = cnt;
   }
 
@@ -170,39 +183,50 @@ class ParquetWriter {
 
 /**
  * Create a parquet file from a schema and a number of row groups. This class
- * performs direct, unbuffered writes to the underlying output stream and is
+ * performs direct, unbuffered writes to the underlying output and is
  * intendend for advanced and internal users; the writeXXX methods must be
  * called in the correct order to produce a valid file.
  */
 class ParquetEnvelopeWriter {
+  schema: ParquetSchema
+  write: any
+  close: any
+  offset: Offset // not quite sure
+  rowCount: Int64
+  rowGroups: never[]
+  pageSize: number
+  useDataPageV2: boolean
+  pageIndex: boolean
+  bloomFilters: Taco
 
   /**
    * Create a new parquet envelope writer that writes to the specified stream
    */
-  static async openStream(schema, outputStream, opts) {
+  static async openStream(schema: ParquetSchema, outputStream: WriteStream, opts: StreamOptions) {
     let writeFn = parquet_util.oswrite.bind(undefined, outputStream);
     let closeFn = parquet_util.osend.bind(undefined, outputStream);
     return new ParquetEnvelopeWriter(schema, writeFn, closeFn, 0, opts);
   }
 
-  constructor(schema, writeFn, closeFn, fileOffset, opts) {
+  constructor(schema: ParquetSchema, writeFn, closeFn, fileOffset: number, opts: StreamOptions) {
     this.schema = schema;
     this.write = writeFn;
     this.close = closeFn;
     this.offset = fileOffset;
     this.rowCount = 0;
     this.rowGroups = [];
-    this.pageSize =  opts.pageSize || PARQUET_DEFAULT_PAGE_SIZE;
-    this.useDataPageV2 = ("useDataPageV2" in opts) ? opts.useDataPageV2 : true;
-    this.pageIndex = opts.pageIndex;
+    this.pageSize =  opts?.pageSize || PARQUET_DEFAULT_PAGE_SIZE;
+    this.useDataPageV2 = (opts?.useDataPageV2 == undefined) ? true : opts.useDataPageV2; // opts.useDataPageV2? opts.useDataPageV2 : true; //("useDataPageV2" in opts) ? opts.useDataPageV2 : true; // opts.useDataPageV2 || trur
+    this.pageIndex = opts?.pageIndex || false;
     this.bloomFilters = {};
 
-    (opts.bloomFilters || []).forEach(bloomOption => {
+    // Enddy - What is a bloomfilter??
+    (opts?.bloomFilters || []).forEach(bloomOption => {
       this.bloomFilters[bloomOption.column] = bloomFilterWriter.createSBBF(bloomOption)
     });
   }
 
-  writeSection(buf) {
+  writeSection(buf: Buffer) {
     this.offset += buf.length;
     return this.write(buf);
   }
@@ -283,9 +307,9 @@ class ParquetEnvelopeWriter {
   /**
    * Write the parquet file footer
    */
-  writeFooter(userMetadata, schema, rowCount, rowGroups) {
+  writeFooter(userMetadata: KeyValue[], schema: ParquetSchema, rowCount: Int64, rowGroups: RowGroup[]) {
     if (!userMetadata) {
-      userMetadata = {};
+      userMetadata = [];
     }
 
     if (this.schema.fieldList.length === 0) {
@@ -604,8 +628,8 @@ async function encodeColumnChunk(pages, opts) {
   metadata.num_values = num_values;
   metadata.data_page_offset = opts.baseOffset;
   metadata.encodings = [];
-  metadata.total_uncompressed_size = pagesBuf.length;
-  metadata.total_compressed_size = pagesBuf.length;
+  metadata.total_uncompressed_size = new Int64(pagesBuf.length);
+  metadata.total_compressed_size = new Int64(pagesBuf.length);
 
   metadata.type = parquet_thrift.Type[opts.column.primitiveType];
   metadata.codec = await parquet_thrift.CompressionCodec[opts.column.compression];
@@ -662,12 +686,17 @@ async function encodeColumnChunk(pages, opts) {
   }
 
   /* list encodings */
-  let encodingsSet = {};
+  type encodingStrings = keyof typeof Encoding;
+  let encodingsSet: Record<encodingStrings,boolean> = {}; 
   encodingsSet[PARQUET_RDLVL_ENCODING] = true;
   encodingsSet[opts.column.encoding] = true;
   for (let k in encodingsSet) {
-    metadata.encodings.push(parquet_thrift.Encoding[k]);
+    metadata.encodings.push(parquet_thrift.Encoding[k])
   }
+
+  metadata.encodings.push(parquet_thrift.Encoding[PARQUET_RDLVL_ENCODING]);
+  metadata.encodings.push(parquet_thrift.Encoding[opts.column.encoding]);
+
 
   /* concat metadata header and data pages */
   let metadataOffset = opts.baseOffset + pagesBuf.length;
@@ -678,11 +707,11 @@ async function encodeColumnChunk(pages, opts) {
 /**
  * Encode a list of column values into a parquet row group
  */
-async function encodeRowGroup(schema, data, opts) {
+async function encodeRowGroup(schema: ParquetSchema, data, opts) {
   let metadata = new parquet_thrift.RowGroup();
   metadata.num_rows = data.rowCount;
   metadata.columns = [];
-  metadata.total_byte_size = 0;
+  metadata.total_byte_size.setValue(0);
 
   let body = Buffer.alloc(0);
   for (let field of schema.fieldList) {
@@ -706,8 +735,7 @@ async function encodeRowGroup(schema, data, opts) {
     cchunk.file_offset = cchunkData.metadataOffset;
     cchunk.meta_data = cchunkData.metadata;
     metadata.columns.push(cchunk);
-    metadata.total_byte_size += cchunkData.body.length;
-
+    metadata.total_byte_size.setValue(metadata.total_byte_size.toNumber() + cchunkData.body.length);
     body = Buffer.concat([body, cchunkData.body]);
   }
 
@@ -717,7 +745,7 @@ async function encodeRowGroup(schema, data, opts) {
 /**
  * Encode a parquet file metadata footer
  */
-function encodeFooter(schema, rowCount, rowGroups, userMetadata) {
+function encodeFooter(schema: ParquetSchema, rowCount: Int64, rowGroups: RowGroup[], userMetadata: KeyValue[]) {
   let metadata = new parquet_thrift.FileMetaData()
   metadata.version = PARQUET_VERSION;
   metadata.created_by = 'parquet.js';
@@ -726,12 +754,14 @@ function encodeFooter(schema, rowCount, rowGroups, userMetadata) {
   metadata.schema = [];
   metadata.key_value_metadata = [];
 
-  for (let k in userMetadata) {
-    let kv = new parquet_thrift.KeyValue()
-    kv.key = k;
-    kv.value = userMetadata[k];
-    metadata.key_value_metadata.push(kv);
-  }
+  // for (let k in userMetadata) { // usermetadata collection type???
+  //   let kv = new parquet_thrift.KeyValue()
+  //   kv.key = k;
+  //   kv.value = userMetadata[k];
+  //   metadata.key_value_metadata.push(kv);
+  // }
+
+  metadata.key_value_metadata.concat(userMetadata);
 
   {
     let schemaRoot = new parquet_thrift.SchemaElement();

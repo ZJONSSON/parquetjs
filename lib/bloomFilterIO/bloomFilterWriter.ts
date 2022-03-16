@@ -4,10 +4,11 @@ import SplitBlockBloomFilter from "../bloom/sbbf";
 
 import { ColumnData, Offset, Block } from "../types/types";
 
-type createSBBFParams = {
+export type createSBBFParams = {
   numFilterBytes?: number;
   falsePositiveRate?: number;
   numDistinct?: number;
+  column?: any;
 };
 
 export const createSBBF = (params: createSBBFParams): SplitBlockBloomFilter => {
@@ -62,7 +63,7 @@ export const serializeFilterData = (params: serializeFilterDataParams) => {
 };
 
 export const setFilterOffset = (column: ColumnData, offset: Offset) => {
-  column.meta_data.bloom_filter_offset = offset;
+  column.meta_data!.bloom_filter_offset = offset;
 };
 
 export const getSerializedBloomFilterData = (
