@@ -1,7 +1,7 @@
 // Lifted from https://github.com/kbajalc/parquets
 
 import parquet_thrift from "../../gen-nodejs/parquet_types";
-import { Statistics, OffsetIndex, ColumnIndex, PageType, DataPageHeader, DataPageHeaderV2, DictionaryPageHeader, IndexPageHeader, Type } from "../../gen-nodejs/parquet_types";
+import { Statistics, OffsetIndex, ColumnIndex, PageType, DataPageHeader, DataPageHeaderV2, DictionaryPageHeader, IndexPageHeader, Type, SchemaElement } from "../../gen-nodejs/parquet_types";
 import SplitBlockBloomFilter from "lib/bloom/sbbf";
 import { createSBBFParams } from "lib/bloomFilterIO/bloomFilterWriter";
 
@@ -140,6 +140,12 @@ export interface ColumnData {
 export interface ColumnChunkData {
     rowGroupIndex: number,
     column: ColumnData
+}
+
+export declare class RowGroup {
+    columns: ColumnData[];
+    num_rows: number;
+    ordinal?: number;
 }
 
 export declare class KeyValue {
