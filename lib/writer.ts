@@ -6,7 +6,7 @@ import * as parquet_codec from './codec'
 import * as parquet_compression from './compression'
 import * as parquet_types from './types'
 import * as bloomFilterWriter from "./bloomFilterIO/bloomFilterWriter"
-import { BloomFilterStreamOption, Offset, StreamOptions, Taco } from './types/types'
+import { Offset } from './types/types'
 
 import Long from 'long'
 import { ParquetSchema } from './schema'
@@ -197,7 +197,7 @@ class ParquetEnvelopeWriter {
   pageSize: number
   useDataPageV2: boolean
   pageIndex: boolean
-  bloomFilters: Taco
+  bloomFilters: filterCollection
 
   /**
    * Create a new parquet envelope writer that writes to the specified stream
