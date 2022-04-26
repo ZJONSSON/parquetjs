@@ -6,7 +6,7 @@ import * as parquet_codec from './codec'
 import * as parquet_compression from './compression'
 import * as parquet_types from './types'
 import * as bloomFilterWriter from "./bloomFilterIO/bloomFilterWriter"
-import { Offset } from './types/types'
+import { BloomFilterStreamOption, Offset, StreamOptions, filterOptions } from './types/types'
 
 import Long from 'long'
 import { ParquetSchema } from './schema'
@@ -45,7 +45,7 @@ class ParquetWriter {
 
   schema: ParquetSchema;
   envelopeWriter: ParquetEnvelopeWriter;
-  rowBuffer: RecordBuffer;
+  rowBuffer: parquet_shredder.RecordBuffer;
   rowGroupSize: number;
   closed: boolean;
   userMetadata: KeyValue[];
@@ -141,8 +141,8 @@ class ParquetWriter {
       this.rowBuffer = {};
     }
 
-    await this.envelopeWriter.writeBloomFilters();
-    await this.envelopeWriter.writeIndex();
+    await this.envelopeWriter.writeBloomFilters(this.rowBuffer);
+    await this.envelopeWriter.writeIndex(this.rowBuffer);
     await this.envelopeWriter.writeFooter(this.userMetadata);
     await this.envelopeWriter.close();
     this.envelopeWriter = null;
@@ -175,7 +175,7 @@ class ParquetWriter {
    * Set the parquet data page size. The data page size controls the maximum
    * number of column values that are written to disk as a consecutive array
    */
-  setPageSize(cnt) {
+  setPageSize(cnt: number) {
     this.writer.setPageSize(cnt);
   }
 
@@ -191,7 +191,7 @@ class ParquetEnvelopeWriter {
   schema: ParquetSchema
   write: any
   close: any
-  offset: Offset // not quite sure
+  offset: Offset
   rowCount: Int64
   rowGroups: never[]
   pageSize: number
@@ -205,15 +205,15 @@ class ParquetEnvelopeWriter {
   static async openStream(schema: ParquetSchema, outputStream: WriteStream, opts: StreamOptions) {
     let writeFn = parquet_util.oswrite.bind(undefined, outputStream);
     let closeFn = parquet_util.osend.bind(undefined, outputStream);
-    return new ParquetEnvelopeWriter(schema, writeFn, closeFn, 0, opts);
+    return new ParquetEnvelopeWriter(schema, writeFn, closeFn, new Int64(0), opts);
   }
 
-  constructor(schema: ParquetSchema, writeFn, closeFn, fileOffset: number, opts: StreamOptions) {
+  constructor(schema: ParquetSchema, writeFn, closeFn, fileOffset: Offset, opts: StreamOptions) {
     this.schema = schema;
     this.write = writeFn;
     this.close = closeFn;
     this.offset = fileOffset;
-    this.rowCount = 0;
+    this.rowCount = new Int64(0);
     this.rowGroups = [];
     this.pageSize =  opts?.pageSize || PARQUET_DEFAULT_PAGE_SIZE;
     this.useDataPageV2 = (opts?.useDataPageV2 == undefined) ? true : opts.useDataPageV2; // opts.useDataPageV2? opts.useDataPageV2 : true; //("useDataPageV2" in opts) ? opts.useDataPageV2 : true; // opts.useDataPageV2 || trur
@@ -227,7 +227,7 @@ class ParquetEnvelopeWriter {
   }
 
   writeSection(buf: Buffer) {
-    this.offset += buf.length;
+    this.offset += new Offset() // buf.length;
     return this.write(buf);
   }
 
@@ -258,7 +258,7 @@ class ParquetEnvelopeWriter {
     return this.writeSection(rgroup.body);
   }
 
-  writeBloomFilters(_rowGroups) {
+  writeBloomFilters(_rowGroups: never[]) {
     let rowGroups = _rowGroups || this.rowGroups;
     rowGroups.forEach(group => {
       group.columns.forEach(column => {
@@ -278,7 +278,7 @@ class ParquetEnvelopeWriter {
   /**
    * Write the columnIndices and offsetIndices
    */
-  writeIndex(_rowGroups) {
+  writeIndex(_rowGroups: never[]) {
     let rowGroups = _rowGroups || this.rowGroups;
     this.schema.fieldList.forEach( (c,i) => {
       rowGroups.forEach(group => {
@@ -307,7 +307,7 @@ class ParquetEnvelopeWriter {
   /**
    * Write the parquet file footer
    */
-  writeFooter(userMetadata: KeyValue[], schema: ParquetSchema, rowCount: Int64, rowGroups: RowGroup[]) {
+  writeFooter(userMetadata: KeyValue[]) {
     if (!userMetadata) {
       userMetadata = [];
     }
