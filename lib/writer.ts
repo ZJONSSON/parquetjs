@@ -6,7 +6,7 @@ import * as parquet_codec from './codec'
 import * as parquet_compression from './compression'
 import * as parquet_types from './types'
 import * as bloomFilterWriter from "./bloomFilterIO/bloomFilterWriter"
-import { BloomFilterStreamOption, Offset, StreamOptions, filterOptions } from './types/types'
+import { BloomFilterStreamOption, Offset, StreamOptions, filterCollection } from './types/types'
 
 import Long from 'long'
 import { ParquetSchema } from './schema'
