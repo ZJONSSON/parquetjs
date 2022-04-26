@@ -44,7 +44,7 @@ const PARQUET_RDLVL_ENCODING = 'RLE';
 class ParquetWriter {
 
   schema: ParquetSchema;
-  envelopeWriter: ParquetEnvelopeWriter;
+  envelopeWriter: ParquetEnvelopeWriter | null;
   rowBuffer: parquet_shredder.RecordBuffer;
   rowGroupSize: number;
   closed: boolean;
@@ -107,8 +107,8 @@ class ParquetWriter {
     parquet_shredder.shredRecord(this.schema, row, this.rowBuffer);
 
     const options = {
-      useDataPageV2: this.envelopeWriter.useDataPageV2,
-      bloomFilters: this.envelopeWriter.bloomFilters
+      useDataPageV2: this.envelopeWriter?.useDataPageV2,
+      bloomFilters: this.envelopeWriter?.bloomFilters
     };
     if (this.rowBuffer.pageRowCount >= this.envelopeWriter.pageSize) {
       await encodePages(this.schema, this.rowBuffer, options);
@@ -116,7 +116,7 @@ class ParquetWriter {
 
     if (this.rowBuffer.rowCount >= this.rowGroupSize) {
       await encodePages(this.schema, this.rowBuffer, options);
-      await this.envelopeWriter.writeRowGroup(this.rowBuffer);
+      await this.envelopeWriter?.writeRowGroup(this.rowBuffer);
       this.rowBuffer = {};
     }
   }
@@ -135,16 +135,16 @@ class ParquetWriter {
     this.closed = true;
 
     if (this.rowBuffer.rowCount > 0 || this.rowBuffer.rowCount >= this.rowGroupSize) {
-      await encodePages(this.schema, this.rowBuffer, { useDataPageV2: this.envelopeWriter.useDataPageV2, bloomFilters: this.envelopeWriter.bloomFilters});
+      await encodePages(this.schema, this.rowBuffer, { useDataPageV2: this.envelopeWriter?.useDataPageV2, bloomFilters: this.envelopeWriter.bloomFilters});
 
-      await this.envelopeWriter.writeRowGroup(this.rowBuffer);
+      await this.envelopeWriter?.writeRowGroup(this.rowBuffer);
       this.rowBuffer = {};
     }
 
-    await this.envelopeWriter.writeBloomFilters(this.rowBuffer);
-    await this.envelopeWriter.writeIndex(this.rowBuffer);
-    await this.envelopeWriter.writeFooter(this.userMetadata);
-    await this.envelopeWriter.close();
+    await this.envelopeWriter?.writeBloomFilters(this.rowBuffer);
+    await this.envelopeWriter?.writeIndex(this.rowBuffer);
+    await this.envelopeWriter?.writeFooter(this.userMetadata);
+    await this.envelopeWriter?.close();
     this.envelopeWriter = null;
 
     if (callback) {
